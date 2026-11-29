@@ -1,0 +1,14 @@
+{
+  "name": "sh-metro-calc",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "上海地铁计次票最优搭配计算器：法定工作日 + 30 天有效期 + A/B 混用 + O(n) DP",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/",
+    "build:data": "node scripts/build-data.mjs",
+    "update:holidays": "git submodule update --remote vendor/holiday-cn && node scripts/build-data.mjs",
+    "report": "node scripts/report.mjs"
+  }
+}
