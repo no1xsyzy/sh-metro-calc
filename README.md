@@ -259,3 +259,7 @@ vendor/holiday-cn/          git submodule
   把票种有效期从 30 改成 31 即可。
 - 只建模整天的通勤；不处理同一天内更细的时段限制。
 - 2028 年及以后的数据需要等国务院公告后更新子模块，或手动导入 JSON。
+
+## License
+
+本项目以 [MIT](LICENSE) 许可发布，© 2026 Xu Siyuan。

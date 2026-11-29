@@ -2,6 +2,7 @@
   "name": "sh-metro-calc",
   "version": "1.0.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "上海地铁计次票最优搭配计算器：法定工作日 + 30 天有效期 + A/B 混用 + O(n) DP",
   "scripts": {
