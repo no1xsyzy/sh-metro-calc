@@ -14,7 +14,7 @@ A（190 元 / 35 次）、B（210 元 / 45 次）、**30 天有效期**的约束
 git clone --recurse-submodules <repo> sh-metro-calc
 cd sh-metro-calc
 
-# 2) 启动（零依赖，Node 20+）
+# 2) 启动（零依赖，Node 20.11+）
 npm start
 # → http://127.0.0.1:4173/
 

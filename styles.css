@@ -861,6 +861,10 @@ select:focus {
   box-shadow: inset 3px 0 0 var(--gray);
 }
 
+.data-table tr.pack-custom td:first-child {
+  box-shadow: inset 3px 0 0 var(--green);
+}
+
 .pill {
   display: inline-flex;
   align-items: center;
