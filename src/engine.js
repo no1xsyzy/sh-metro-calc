@@ -13,10 +13,13 @@
 // 不必从紧接着的行程开始：可以先付几次单程票，过完长假再开新票。
 // 复杂度 O(R * K * c_max)，c_max = 45，即 O(n)。
 
+import { money } from "./format.js";
+
+export { money };
+
 export const DAY_MS = 86_400_000;
 export const START_FLOOR = "2026-12-01";
 export const SINGLE_ID = "S";
-export const WEEKDAY_LABELS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
 export const DEFAULT_PACKS = Object.freeze([
   Object.freeze({
@@ -92,22 +95,9 @@ export function weekdayIndex(iso) {
   return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
 }
 
-export function weekdayLabel(iso) {
-  return WEEKDAY_LABELS[weekdayIndex(iso)];
-}
-
 export function formatDateCN(iso) {
   const { m, d } = parseISO(iso);
   return `${m} 月 ${d} 日`;
-}
-
-export function formatDateCNFull(iso) {
-  const { y, m, d } = parseISO(iso);
-  return `${y} 年 ${m} 月 ${d} 日`;
-}
-
-export function money(cents) {
-  return `¥${(cents / 100).toFixed(2)}`;
 }
 
 /** 按 Asia/Shanghai 取“今天”，返回 YYYY-MM-DD */
@@ -220,9 +210,9 @@ export function validateConfig({
  * @param {string} [options.endDate] 提供时优先于 years（测试用）
  * @param {number} [options.years]
  * @param {Record<string, 0|1>} [options.holidays] 0=休, 1=补班；未列出按周末规则
- * @param {number[]} [options.dataYears] 有官方数据的年份
+ * @param {number[]} [options.dataYears] 有完整官方数据的年份
+ * @param {number[]} [options.partialYears] 只导入了部分日期的年份（仍算未知年份）
  * @param {number} [options.ridesPerWorkday]
- * @param {'weekday'} [options.unknownYearPolicy]
  */
 export function buildCalendar({
   startDate,
@@ -230,15 +220,12 @@ export function buildCalendar({
   years = 1,
   holidays = {},
   dataYears = [],
+  partialYears = [],
   ridesPerWorkday = 2,
-  unknownYearPolicy = "weekday",
 }) {
   if (!isISODate(startDate)) throw new Error("起始日期格式不正确。");
   if (!Number.isInteger(ridesPerWorkday) || ridesPerWorkday < 1) {
     throw new Error("每日乘车次数必须是正整数。");
-  }
-  if (unknownYearPolicy !== "weekday") {
-    throw new Error("未知年份策略目前只支持 weekday。");
   }
 
   const endDate = explicitEndDate
@@ -248,11 +235,13 @@ export function buildCalendar({
   if (endDate < startDate) throw new Error("结束日期不能早于起始日期。");
 
   const knownYears = new Set(dataYears.map(Number));
+  const partialYearSet = new Set(partialYears.map(Number));
   const hasHoliday = (date) => Object.prototype.hasOwnProperty.call(holidays, date);
 
   const days = [];
   const trips = [];
   const unknownYears = new Set();
+  const partialInRange = new Set();
   let workdays = 0;
   let holidayOffDays = 0;
   let makeupWorkdays = 0;
@@ -284,6 +273,7 @@ export function buildCalendar({
 
     if (!yearKnown) {
       unknownYears.add(dateYear);
+      if (partialYearSet.has(dateYear)) partialInRange.add(dateYear);
       if (kind === "weekday") kind = "unknown-weekday";
       else if (kind === "weekend") kind = "unknown-weekend";
     }
@@ -315,6 +305,7 @@ export function buildCalendar({
     holidayOffDays,
     makeupWorkdays,
     unknownYears: [...unknownYears].sort((a, b) => a - b),
+    partialYears: [...partialInRange].sort((a, b) => a - b),
     dataComplete: unknownYears.size === 0,
     ridesPerWorkday,
     firstTripDate: trips[0]?.date ?? null,
@@ -565,18 +556,6 @@ export function solve({
 /* ------------------------------------------------------------------ */
 /* 方案对比、敏感性、洞察                                              */
 /* ------------------------------------------------------------------ */
-
-export function summarizeResult(result) {
-  if (!result?.feasible) return null;
-  return {
-    totalCents: result.totalCents,
-    costPerTripCents: result.costPerTripCents,
-    costPerDayCents: result.costPerDayCents,
-    singlesCount: result.singlesCount,
-    byPack: result.byPack,
-    totalWastedRides: result.totalWastedRides,
-  };
-}
 
 function runWithConfig(calendar, packs, singleFareCents, allowSingle) {
   return solve({
@@ -856,6 +835,7 @@ export function analyze({
   years = 1,
   holidays = {},
   dataYears = [],
+  partialYears = [],
   holidayNames = {},
   ridesPerWorkday = 2,
   packs,
@@ -870,6 +850,7 @@ export function analyze({
     years,
     holidays,
     dataYears,
+    partialYears,
     ridesPerWorkday,
   });
 
@@ -900,6 +881,7 @@ export function analyze({
       years: horizonYears,
       holidays,
       dataYears,
+      partialYears,
       ridesPerWorkday,
     });
     const result = runWithConfig(

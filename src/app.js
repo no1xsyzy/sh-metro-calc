@@ -10,6 +10,7 @@ import {
   todayInShanghai,
   validateConfig,
 } from "./engine.js";
+import { money, yuan } from "./format.js";
 
 /* ------------------------------------------------------------------ */
 /* 常量与状态                                                          */
@@ -63,6 +64,7 @@ const els = {
   timeline: document.querySelector("#timeline"),
   timelineLegend: document.querySelector("#timeline-legend"),
   comparison: document.querySelector("#comparison"),
+  comparisonHint: document.querySelector("#comparison-hint"),
   sensitivityBody: document.querySelector("#sensitivity-body"),
   panelSchedule: document.querySelector("#panel-schedule"),
   panelTrace: document.querySelector("#panel-trace"),
@@ -71,7 +73,7 @@ const els = {
 };
 
 let state = loadState();
-let imported = { days: {}, names: {}, years: [], files: [] };
+let imported = { days: {}, names: {}, years: [], completeYears: [], files: [] };
 let saveTimer = 0;
 let computeTimer = 0;
 
@@ -182,29 +184,12 @@ function escapeHtml(value) {
   });
 }
 
-function formatMoney(cents) {
-  if (!Number.isFinite(cents)) return "—";
-  const value = cents / 100;
-  return `¥${value.toLocaleString("zh-CN", {
-    minimumFractionDigits: Number.isInteger(value) ? 0 : 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
-function formatPerTrip(cents) {
-  return `¥${(cents / 100).toFixed(2)}`;
-}
-
 function dotDate(iso) {
   return iso.replaceAll("-", ".");
 }
 
 function slashDate(iso) {
   return iso.replaceAll("-", "/");
-}
-
-function formatYuan(cents) {
-  return (cents / 100).toFixed(2).replace(/\.00$/, "");
 }
 
 function hashString(value) {
@@ -264,13 +249,14 @@ function monthStarts(start, end) {
 function enginePacks() {
   return state.packs.map((pack) => ({
     ...pack,
-    label: `${pack.id} · ${formatYuan(pack.priceCents)} 元 / ${pack.rides} 次`,
+    label: `${pack.id} · ${yuan(pack.priceCents)} 元 / ${pack.rides} 次`,
   }));
 }
 
 function nextPackId() {
   const used = new Set(state.packs.map((pack) => pack.id));
-  for (const candidate of "CDEFGHJKLMNPQRSTUVWXYZ") {
+  // 跳过 I/L/O 等易混字符，并排除引擎保留的单程票 id "S"。
+  for (const candidate of "CDEFGHJKLMNPQRTUVWXYZ") {
     if (!used.has(candidate)) return candidate;
   }
   let index = 1;
@@ -296,7 +282,6 @@ function renderControls() {
   els.dataSource.textContent =
     `holiday-cn @ ${commit} · ${firstYear}–${lastYear} · 生成 ${generatedAt}`;
   els.footerMeta.textContent = `· ${commit} · 生成 ${generatedAt}`;
-  els.dataBadge.textContent = `法定节假日 ${lastYear - 1}–${lastYear} 已公布`;
   els.importStatus.textContent = imported.files.length
     ? `已导入：${imported.files
         .map((file) => `${file.name}（${file.years.join("、")}）`)
@@ -309,7 +294,7 @@ function renderPackRows() {
   els.packRows.innerHTML = state.packs
     .map(
       (pack, index) => `
-      <div class="pack-row" data-pack="${escapeHtml(pack.id)}" data-index="${index}" style="--tone:${packColor(pack.id)}">
+      <div class="pack-row" data-index="${index}" style="--tone:${packColor(pack.id)}">
         <div class="pack-row-head">
           <span class="pack-id"><span class="pack-dot"></span>票种 ${escapeHtml(pack.id)}</span>
           <button class="icon-btn" type="button" data-action="remove-pack" data-index="${index}" ${
@@ -351,6 +336,19 @@ function scheduleCompute(immediate = false) {
     computeAndRender();
     saveTimer = window.setTimeout(saveState, SAVE_DEBOUNCE_MS);
   }, 140);
+}
+
+/** 切换「购票安排」标签页，同时维护 aria-selected 与 roving tabindex。 */
+function activateTab(tab) {
+  const target = tab.dataset.tab;
+  for (const item of els.tabs) {
+    const active = item === tab;
+    item.classList.toggle("is-active", active);
+    item.setAttribute("aria-selected", String(active));
+    item.tabIndex = active ? 0 : -1;
+  }
+  els.panelSchedule.hidden = target !== "schedule";
+  els.panelTrace.hidden = target !== "trace";
 }
 
 function bindEvents() {
@@ -408,7 +406,7 @@ function bindEvents() {
 
   els.addPack.addEventListener("click", () => {
     if (state.packs.length >= MAX_PACKS) {
-      showError([`最多支持 ${MAX_PACKS} 个票种。`]);
+      renderErrorBanner([`最多支持 ${MAX_PACKS} 个票种。`]);
       return;
     }
     state.packs.push({
@@ -438,6 +436,9 @@ function bindEvents() {
       Object.assign(imported.days, parsed.days);
       Object.assign(imported.names, parsed.names);
       imported.years = [...new Set([...imported.years, ...parsed.years])];
+      imported.completeYears = [
+        ...new Set([...imported.completeYears, ...parsed.completeYears]),
+      ];
       imported.files.push({
         name: file.name,
         years: parsed.years,
@@ -456,22 +457,32 @@ function bindEvents() {
   });
 
   els.clearImport.addEventListener("click", () => {
-    imported = { days: {}, names: {}, years: [], files: [] };
+    imported = { days: {}, names: {}, years: [], completeYears: [], files: [] };
     els.importStatus.style.color = "";
     renderControls();
     scheduleCompute(true);
   });
 
   for (const tab of els.tabs) {
-    tab.addEventListener("click", () => {
-      const target = tab.dataset.tab;
-      for (const item of els.tabs) {
-        const active = item === tab;
-        item.classList.toggle("is-active", active);
-        item.setAttribute("aria-selected", String(active));
+    tab.addEventListener("click", () => activateTab(tab));
+    // APG tabs 键盘模式：←/→ 在标签间移动，Home/End 跳首尾。
+    tab.addEventListener("keydown", (event) => {
+      const index = els.tabs.indexOf(tab);
+      let nextIndex = null;
+      if (event.key === "ArrowRight") {
+        nextIndex = (index + 1) % els.tabs.length;
+      } else if (event.key === "ArrowLeft") {
+        nextIndex = (index - 1 + els.tabs.length) % els.tabs.length;
+      } else if (event.key === "Home") {
+        nextIndex = 0;
+      } else if (event.key === "End") {
+        nextIndex = els.tabs.length - 1;
       }
-      els.panelSchedule.hidden = target !== "schedule";
-      els.panelTrace.hidden = target !== "trace";
+      if (nextIndex === null) return;
+      event.preventDefault();
+      const next = els.tabs[nextIndex];
+      next.focus();
+      activateTab(next);
     });
   }
 }
@@ -496,11 +507,23 @@ function computeAndRender() {
       return;
     }
 
+    // 只有带 papers 的年份文件才算“完整导入”；其余年份仍按未知年份处理，
+    // 以免导入一天就把整年标记为已知、把警告静默关掉。
+    const builtinYears = new Set(HOLIDAY_META.years);
+    const completeImports = imported.completeYears.filter(
+      (year) => !builtinYears.has(year),
+    );
+    const partialImports = imported.years.filter(
+      (year) =>
+        !builtinYears.has(year) && !imported.completeYears.includes(year),
+    );
+
     const analysis = analyze({
       startDate: state.startDate,
       years: state.years,
       holidays: { ...HOLIDAY_DAYS, ...imported.days },
-      dataYears: [...new Set([...HOLIDAY_META.years, ...imported.years])],
+      dataYears: [...builtinYears, ...completeImports],
+      partialYears: partialImports,
       holidayNames: { ...HOLIDAY_NAMES, ...imported.names },
       ridesPerWorkday: state.ridesPerWorkday,
       packs,
@@ -515,11 +538,16 @@ function computeAndRender() {
   }
 }
 
-function renderError(errors) {
+function renderErrorBanner(errors) {
   els.errorBanner.hidden = false;
-  els.errorBanner.innerHTML = `<strong>请检查输入：</strong><ul>${errors
-    .map((error) => `<li>${escapeHtml(error)}</li>`)
-    .join("")}</ul>`;
+  els.errorBanner.innerHTML =
+    `<strong>请检查输入：</strong><ul>` +
+    errors.map((error) => `<li>${escapeHtml(error)}</li>`).join("") +
+    `</ul>`;
+}
+
+function renderError(errors) {
+  renderErrorBanner(errors);
   els.warningBanner.hidden = true;
 
   for (const element of [
@@ -530,6 +558,7 @@ function renderError(errors) {
   ]) {
     element.textContent = "—";
   }
+  els.dataBadge.textContent = "—";
   els.kpiDailySub.textContent = "修改参数后自动重算";
   els.kpiTotalSub.textContent = "—";
   els.kpiPerTripSub.textContent = "—";
@@ -550,13 +579,6 @@ function hideError() {
   els.errorBanner.innerHTML = "";
 }
 
-function showError(errors) {
-  els.errorBanner.hidden = false;
-  els.errorBanner.innerHTML = `<strong>请检查输入：</strong><ul>${errors
-    .map((error) => `<li>${escapeHtml(error)}</li>`)
-    .join("")}</ul>`;
-}
-
 /* ------------------------------------------------------------------ */
 /* 渲染结果                                                            */
 /* ------------------------------------------------------------------ */
@@ -574,11 +596,16 @@ function renderResults(analysis) {
   renderComparison(analysis);
   renderSensitivity(analysis);
 
-  els.dataBadge.textContent = stats.unknownYears.length
-    ? `缺 ${stats.unknownYears.join("、")} 年节假日数据`
-    : `法定节假日 ${Number(calendar.startDate.slice(0, 4))}–${Number(
-        calendar.endDate.slice(0, 4),
-      )} 已覆盖`;
+  if (stats.unknownYears.length > 0) {
+    const partialHint = stats.partialYears.length
+      ? `（${stats.partialYears.join("、")} 年部分导入）`
+      : "";
+    els.dataBadge.textContent = `缺 ${stats.unknownYears.join("、")} 年数据${partialHint}`;
+  } else {
+    els.dataBadge.textContent = `法定节假日 ${Number(
+      calendar.startDate.slice(0, 4),
+    )}–${Number(calendar.endDate.slice(0, 4))} 已覆盖`;
+  }
 
   if (best.trips === 0) {
     els.kpiDaily.textContent = "—";
@@ -587,16 +614,30 @@ function renderResults(analysis) {
 }
 
 function renderWarning(analysis) {
-  const unknownYears = analysis.calendar.stats.unknownYears;
+  const { unknownYears, partialYears } = analysis.calendar.stats;
   if (unknownYears.length === 0) {
     els.warningBanner.hidden = true;
     els.warningBanner.innerHTML = "";
     return;
   }
+
+  const partial = new Set(partialYears);
+  const waiting = unknownYears.filter((year) => !partial.has(year));
+  const partiallyImported = unknownYears.filter((year) => partial.has(year));
+  const parts = [];
+  if (waiting.length > 0) {
+    parts.push(`${waiting.join("、")} 年的法定节假日尚未公布，按“周一至周五上班”估算。`);
+  }
+  if (partiallyImported.length > 0) {
+    parts.push(
+      `${partiallyImported.join("、")} 年只导入了部分日期，其余日期仍按“周一至周五上班”估算。`,
+    );
+  }
+
   els.warningBanner.hidden = false;
   els.warningBanner.innerHTML =
-    `<strong>${unknownYears.join("、")} 年的法定节假日尚未公布。</strong>` +
-    "这些年份按“周一至周五上班”估算；可导入 holiday-cn JSON 补充后再算。";
+    `<strong>节假日数据不完整。</strong>${parts.join("")}` +
+    "导入完整的 holiday-cn 年份文件（含 papers 字段）后可消除警告。";
 }
 
 function renderHero(analysis) {
@@ -613,31 +654,31 @@ function renderHero(analysis) {
   if (mixParts.length > 0) mixParts.push(`余票 ${best.totalWastedRides} 次`);
   els.heroMix.textContent = mixParts.length > 0 ? mixParts.join(" · ") : "区间内没有行程";
 
-  els.kpiDaily.textContent = formatPerTrip(best.costPerDayCents);
+  els.kpiDaily.textContent = money(best.costPerDayCents);
   els.kpiDailySub.textContent =
     `${stats.days} 天 · ${stats.trips} 程 · 每工作日 ` +
-    formatPerTrip(stats.workdays > 0 ? best.totalCents / stats.workdays : 0);
+    money(stats.workdays > 0 ? best.totalCents / stats.workdays : 0);
 
-  els.kpiTotal.textContent = formatMoney(best.totalCents);
+  els.kpiTotal.textContent = money(best.totalCents);
   els.kpiTotalSub.textContent =
     best.purchases.length > 0
       ? `${best.purchases.length} 张票 · ${mixText(best)}`
       : "无购票";
 
-  els.kpiPerTrip.textContent = formatPerTrip(best.costPerTripCents);
-  els.kpiPerTripSub.textContent = `全程单程票 ${formatPerTrip(analysis.payPerRide.costPerTripCents)} / 程`;
+  els.kpiPerTrip.textContent = money(best.costPerTripCents);
+  els.kpiPerTripSub.textContent = `全程单程票 ${money(analysis.payPerRide.costPerTripCents)} / 程`;
 
   const saved = payPerRide.totalCents - best.totalCents;
   if (stats.trips === 0) {
     els.kpiSavings.textContent = "—";
     els.kpiSavingsSub.textContent = "区间内没有行程";
   } else if (saved > 0) {
-    els.kpiSavings.textContent = formatMoney(saved);
+    els.kpiSavings.textContent = money(saved);
     els.kpiSavingsSub.textContent = `省 ${((saved / payPerRide.totalCents) * 100).toFixed(
       1,
-    )}% · 全程单程票 ${formatMoney(payPerRide.totalCents)}`;
+    )}% · 全程单程票 ${money(payPerRide.totalCents)}`;
   } else {
-    els.kpiSavings.textContent = formatMoney(0);
+    els.kpiSavings.textContent = money(0);
     els.kpiSavingsSub.textContent = "单程票更便宜，建议不买计次票";
   }
 }
@@ -682,14 +723,14 @@ function renderSchedule(result) {
           <td>${coverage} <span class="muted">#${purchase.firstTrip}–#${purchase.lastTrip}</span></td>
           <td class="num">${purchase.used} / ${purchase.rides}</td>
           <td class="num">${purchase.wasted > 0 ? purchase.wasted : "—"}</td>
-          <td class="num strong">${formatMoney(purchase.priceCents)}</td>
+          <td class="num strong">${money(purchase.priceCents)}</td>
         </tr>`;
     })
     .join("");
 
   els.scheduleCount.textContent =
     `${result.purchases.length} 张票 · 计次票 ${result.purchases.filter((p) => p.kind === "pack").length} 张 · ` +
-    `单程票 ${result.singlesCount} 次 · 总支出 ${formatMoney(result.totalCents)} · ` +
+    `单程票 ${result.singlesCount} 次 · 总支出 ${money(result.totalCents)} · ` +
     `余票 ${result.totalWastedRides} 次`;
 }
 
@@ -709,9 +750,9 @@ function renderTrace(result) {
           <td class="num">${purchase.used}</td>
           <td>${slashDate(purchase.purchaseDate)}</td>
           <td>${slashDate(purchase.lastTripDate)} <span class="muted">#${purchase.lastTrip}</span></td>
-          <td class="num">${formatMoney(step.fBeforeCents)}</td>
-          <td class="num">${formatMoney(purchase.priceCents)}</td>
-          <td class="num strong">${formatMoney(step.fAfterCents)}</td>
+          <td class="num">${money(step.fBeforeCents)}</td>
+          <td class="num">${money(purchase.priceCents)}</td>
+          <td class="num strong">${money(step.fAfterCents)}</td>
         </tr>`;
     })
     .join("");
@@ -814,10 +855,15 @@ function renderTimeline(analysis) {
 function renderComparison(analysis) {
   const { best, payPerRide } = analysis;
   const trips = analysis.calendar.stats.trips;
+  const dayCount = analysis.calendar.stats.days;
+
+  if (els.comparisonHint) {
+    els.comparisonHint.textContent = `同样 ${dayCount} 天`;
+  }
   const rows = [
     {
       label: "全程单程票",
-      sub: `${trips} 次 × ${formatPerTrip(analysis.config.singleFareCents)}`,
+      sub: `${trips} 次 × ${money(analysis.config.singleFareCents)}`,
       total: payPerRide.totalCents,
       color: "#7b857e",
     },
@@ -826,7 +872,7 @@ function renderComparison(analysis) {
   for (const variant of analysis.variants) {
     rows.push({
       label: `只用 ${variant.pack.id} 票`,
-      sub: `${variant.pack.rides} 次 / ${formatMoney(variant.pack.priceCents)}`,
+      sub: `${variant.pack.rides} 次 / ${money(variant.pack.priceCents)}`,
       total: variant.result.feasible ? variant.result.totalCents : Infinity,
       color: packColor(variant.pack.id),
     });
@@ -834,7 +880,7 @@ function renderComparison(analysis) {
 
   if (analysis.config.allowSingle) {
     rows.push({
-      label: "纯计次票（A/B）",
+      label: "纯计次票",
       sub: mixText(analysis.packsOnly),
       total: analysis.packsOnly.totalCents,
       color: "#0e7490",
@@ -861,8 +907,8 @@ function renderComparison(analysis) {
         : feasible && row.total === best.totalCents
           ? '<span class="cmp-badge">并列</span>'
           : "";
-      const value = feasible ? formatMoney(row.total) : "不可行";
-      const perTrip = feasible && trips > 0 ? formatPerTrip(row.total / trips) : "—";
+      const value = feasible ? money(row.total) : "不可行";
+      const perTrip = feasible && trips > 0 ? money(row.total / trips) : "—";
       return `
         <div class="cmp-row ${row.best ? "is-best" : ""}">
           <div class="cmp-label">
@@ -887,9 +933,9 @@ function renderSensitivity(analysis) {
       const missing = row.calendar.stats.unknownYears.length > 0;
       if (missing) hasMissing = true;
       const cells = result.feasible
-        ? `<td class="num">${formatMoney(result.totalCents)}</td>
-           <td class="num">${formatPerTrip(result.costPerDayCents)}</td>
-           <td class="num">${formatPerTrip(result.costPerTripCents)}</td>
+        ? `<td class="num">${money(result.totalCents)}</td>
+           <td class="num">${money(result.costPerDayCents)}</td>
+           <td class="num">${money(result.costPerTripCents)}</td>
            <td class="num">${result.totalWastedRides}</td>
            <td class="num">${result.singlesCount}</td>`
         : `<td class="num" colspan="5">不可行</td>`;
@@ -917,6 +963,7 @@ function parseImportedHolidays(text) {
   const days = {};
   const names = {};
   const years = new Set();
+  const completeYears = new Set();
   for (const entry of list) {
     if (
       !entry ||
@@ -926,6 +973,11 @@ function parseImportedHolidays(text) {
       throw new Error("需要 holiday-cn 的 { year, days: [...] } 结构。");
     }
     years.add(entry.year);
+    // holiday-cn 的官方年份文件带 papers（国务院公告链接）；只有这种文件
+    // 才视为该年数据完整。手写的部分日期文件只补充日期，不解除“未知年份”警告。
+    if (Array.isArray(entry.papers) && entry.papers.length > 0) {
+      completeYears.add(entry.year);
+    }
     for (const day of entry.days) {
       const date = String(day?.date ?? "");
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
@@ -941,7 +993,7 @@ function parseImportedHolidays(text) {
   if (Object.keys(days).length === 0) {
     throw new Error("文件里没有日期数据。");
   }
-  return { days, names, years: [...years] };
+  return { days, names, years: [...years], completeYears: [...completeYears] };
 }
 
 /* ------------------------------------------------------------------ */

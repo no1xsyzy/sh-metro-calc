@@ -55,7 +55,15 @@ const server = http.createServer((request, response) => {
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
     });
-    fs.createReadStream(filePath).pipe(response);
+    const stream = fs.createReadStream(filePath);
+    // stat 与读取之间文件可能消失：直接断开，避免未捕获的 'error' 崩掉进程。
+    stream.on("error", () => {
+      response.destroy();
+    });
+    response.on("close", () => {
+      stream.destroy();
+    });
+    stream.pipe(response);
   });
 });
 

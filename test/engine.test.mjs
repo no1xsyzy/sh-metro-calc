@@ -131,7 +131,7 @@ test("日期工具与默认起点", () => {
   assert.equal(daysInMonth(2028, 2), 29);
   assert.equal(weekdayIndex("2026-12-01"), 2);
   assert.equal(formatDateCN("2027-02-04"), "2 月 4 日");
-  assert.equal(money(246_000), "¥2460.00");
+  assert.equal(money(246_000), "¥2,460.00");
 
   assert.equal(defaultStartDate("2026-11-29"), "2026-12-01");
   assert.equal(defaultStartDate("2025-01-01"), "2026-12-01");

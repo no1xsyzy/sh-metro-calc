@@ -299,7 +299,8 @@ select:hover {
   border-color: #c9d4ca;
 }
 
-input:focus,
+/* 只给文本输入换光晕；checkbox 保留全局 :focus-visible 描边，否则焦点不可见。 */
+input:not([type="checkbox"]):focus,
 select:focus {
   outline: none;
   border-color: var(--green);
@@ -413,14 +414,6 @@ select:focus {
   background: var(--surface-2);
 }
 
-.pack-row[data-pack="A"] {
-  --tone: var(--blue);
-}
-
-.pack-row[data-pack="B"] {
-  --tone: var(--amber);
-}
-
 .pack-row-head {
   display: flex;
   align-items: center;
@@ -529,6 +522,14 @@ select:focus {
   height: 1px;
   opacity: 0;
   pointer-events: none;
+}
+
+/* 原生 input 被隐藏后自身焦点不可见，把焦点态提到按钮外观上。 */
+.file-btn:focus-within {
+  border-color: var(--green);
+  border-style: solid;
+  color: var(--green-dark);
+  box-shadow: 0 0 0 3px rgba(15, 122, 82, 0.18);
 }
 
 /* ---------------------------------------------------------------- */

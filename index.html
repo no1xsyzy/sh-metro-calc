@@ -17,7 +17,7 @@
       <a class="brand" href="./" aria-label="返回计算器首页">
         <span class="brand-mark" aria-hidden="true">M</span>
         <span class="brand-text">
-          <strong>地铁计次票</strong>
+          <strong>上海地铁计次票</strong>
           <small>最优搭配计算器</small>
         </span>
       </a>
@@ -123,16 +123,16 @@
         </section>
       </aside>
 
-      <section class="main" aria-live="polite">
-        <div id="error-banner" class="banner danger" hidden></div>
-        <div id="warning-banner" class="banner warn" hidden></div>
+      <section class="main">
+        <div id="error-banner" class="banner danger" role="alert" hidden></div>
+        <div id="warning-banner" class="banner warn" role="status" hidden></div>
 
         <section class="hero-card">
           <div class="hero-head">
             <div>
               <p class="eyebrow">OPTIMAL PLAN</p>
               <h1>这样买，每天最省。</h1>
-              <p id="hero-range" class="hero-range">—</p>
+              <p id="hero-range" class="hero-range" role="status">—</p>
             </div>
             <div id="hero-mix" class="hero-mix">—</div>
           </div>
@@ -181,6 +181,7 @@
                 data-tab="schedule"
                 aria-selected="true"
                 aria-controls="panel-schedule"
+                tabindex="0"
               >
                 购票计划
               </button>
@@ -192,13 +193,14 @@
                 data-tab="trace"
                 aria-selected="false"
                 aria-controls="panel-trace"
+                tabindex="-1"
               >
                 DP 轨迹
               </button>
             </div>
           </div>
 
-          <div id="panel-schedule" role="tabpanel" aria-labelledby="tab-schedule">
+          <div id="panel-schedule" role="tabpanel" aria-labelledby="tab-schedule" tabindex="0">
             <p class="table-note">
               每一行是一张票：购买日、有效期末、覆盖的行程区间和用掉/浪费的次数。
             </p>
@@ -226,7 +228,7 @@
             <p class="table-foot mobile-hint">表格列较多，可左右滑动查看 →</p>
           </div>
 
-          <div id="panel-trace" role="tabpanel" aria-labelledby="tab-trace" hidden>
+          <div id="panel-trace" role="tabpanel" aria-labelledby="tab-trace" tabindex="0" hidden>
             <p class="table-note">
               每一行 = 一次转移（买一张票）。<strong>r</strong> 是买票前已覆盖的行程次数，
               <strong>m</strong> 是这张票覆盖的行程次数，<strong>f</strong> 是累计支出。
@@ -277,7 +279,7 @@
           <section class="card">
             <div class="card-head">
               <h2>方案对比</h2>
-              <span class="hint">同样 365 天</span>
+              <span class="hint" id="comparison-hint">同样 365 天</span>
             </div>
             <div id="comparison" class="comparison"></div>
           </section>
