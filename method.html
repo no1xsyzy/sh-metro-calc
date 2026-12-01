@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="上海地铁计次票计算器的 DP 模型：后缀最优递推、同价取舍（单程票后置）、复杂度与默认假设。"
+    />
+    <title>DP 模型 · 地铁计次票计算器</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">跳到正文</a>
+
+    <header class="topbar">
+      <a class="brand" href="./" aria-label="返回计算器首页">
+        <span class="brand-mark" aria-hidden="true">M</span>
+        <span class="brand-text">
+          <strong>上海地铁计次票</strong>
+          <small>最优搭配计算器</small>
+        </span>
+      </a>
+      <nav class="topbar-nav" aria-label="页面导航">
+        <a class="topbar-link" href="./">← 返回计算器</a>
+      </nav>
+    </header>
+
+    <main id="main" class="doc">
+      <section class="card method">
+        <div class="card-head">
+          <h2>DP 模型</h2>
+          <span class="hint">O(n) · 按“次”递推</span>
+        </div>
+
+        <p>
+          把区间内所有行程按时间排成 1..R（同一天两程日期相同）。令
+          <code>h[r]</code> = 从第 r 次行程覆盖到区间结束的最低累计支出，
+          <code>h[R+1] = 0</code>。每次转移 = 买一张票：
+        </p>
+
+        <pre class="formula"><code>h[R+1] = 0
+
+// 单程票：随时可用，一次行程
+h[r]   = min( h[r],   x + h[r+1] )
+
+// 计次票 k：从第 r 次行程当天开票
+m_k(r) = min( c_k, max{ m : t_{r+m-1} ≤ t_r + V_k − 1 } )
+h[r]   = min( h[r],   p_k + h[r + m_k(r)] )</code></pre>
+
+        <div class="symbols">
+          <div><code>r</code><span>下一次还没被覆盖的行程序号（1..R+1）</span></div>
+          <div><code>t_r</code><span>第 r 次行程的日期</span></div>
+          <div><code>x</code><span>单程票价；单程票边一次只推进 1 程</span></div>
+          <div><code>c_k / p_k / V_k</code><span>票种 k 的次数 / 价格 / 有效期天数（默认 31）</span></div>
+          <div><code>m_k(r)</code><span>从 t_r 开票，V_k 天窗口内最多能连续覆盖几次</span></div>
+          <div><code>h[1]</code><span>全区间最低总支出；相邻 h 的差就是每张票的花费</span></div>
+        </div>
+
+        <h3>怎么读转移结果</h3>
+        <ul class="method-list">
+          <li>
+            这是从后往前的递推：区间末尾先算，再一步步推到开头。每个
+            <code>h[r]</code> 只依赖更靠后的状态，所以不用二维表。
+          </li>
+          <li>
+            <code>m_k(r)</code> 是这张票能带的次数：先看 V_k 天窗口，再用票面次数封顶。
+            35/45 是奇数次也没关系，DP 以“次”为单位，可以在同一天两程之间换票。
+          </li>
+          <li>
+            单程票边让 <code>r</code> 每次只前进 1，所以下一张计次票不必从紧接着的行程开始：
+            可以先付几次单程票，避开长假再开新票。A → B → A 的混排也天然合法。
+          </li>
+          <li>
+            每张计次票取最大 <code>m</code> 就够：少用几次等价于把后续票整体后移，
+            花费相同、覆盖不更远；因此不需要枚举“故意浪费”。
+          </li>
+        </ul>
+
+        <h3>总价相同的时候，选哪一套？</h3>
+        <p class="method-note">
+          最低总价往往不止一条路径。实现先反向算出每个位置的最优后缀
+          <code>h[r]</code>，再从头开始重建：每一步只走满足
+          <code>p_k + h[r + m_k(r)] = h[r]</code> 的计次票边，并取 <code>m</code>
+          最大的那张；只有当没有任何计次票边落在最优路径上时，才用单程票。
+        </p>
+        <p class="method-note">
+          效果是“单程票后置”：46 程（23 个工作日 × 2）会得到
+          <code>B 45/45 + 单程票 1</code>，而不是先买一张单程票再开 B。
+          两种方案总价相同（¥220），这里只是把单程票留到后面，购票顺序更符合直觉。
+        </p>
+
+        <h3>复杂度</h3>
+        <p class="method-note">
+          每个 <code>(r, k)</code> 只需向后扫描至多 <code>c_k</code> 次行程求窗口终点，
+          时间 <code>O(R·K·c_max) = O(n)</code>，空间 <code>O(R)</code>。
+          1 年约 500 次行程，5 年也只需毫秒级。
+        </p>
+
+        <h3>默认假设</h3>
+        <ul class="method-list">
+          <li>
+            只在法定工作日通勤，每天 2 次；周末/节假日休息，调休补班算工作日。
+          </li>
+          <li>
+            年假：首页日历上可以把工作日标成休息日；这些天先被日历扣掉，再进 DP，
+            模型本身不变。周末和法定休息日不能再标，调休补班日可以。
+          </li>
+          <li>计次票首次使用当天起 31 个自然日有效（购买日 + 30 天），可在票种卡片里修改。</li>
+          <li>不考虑年假以外的请假、加班、周末出行、票价调整、换乘优惠、退款/转赠。</li>
+          <li>平均每天 = 总支出 ÷ 区间自然日数；另给每程均价与每工作日均值。</li>
+          <li>区间结束时最后一张票的余票按已付成本计入，并单独展示浪费次数。</li>
+          <li>节假日数据来自 holiday-cn；未公布年份按周一至周五估算并提示。</li>
+        </ul>
+      </section>
+
+      <p class="doc-back"><a href="./">← 回到计算器</a></p>
+    </main>
+
+    <footer class="footer">
+      <p>
+        数据源
+        <a href="https://github.com/NateScarlet/holiday-cn" rel="noreferrer" target="_blank">
+          NateScarlet/holiday-cn
+        </a>
+      </p>
+      <p>本页是纯静态说明页，不读取也不上传任何输入。</p>
+    </footer>
+
+    <noscript>
+      <p class="banner warn">本页是纯静态说明，不需要 JavaScript。</p>
+    </noscript>
+  </body>
+</html>

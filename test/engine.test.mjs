@@ -34,14 +34,14 @@ const A = {
   label: "A · 190 元 / 35 次",
   priceCents: 19_000,
   rides: 35,
-  validityDays: 30,
+  validityDays: 31,
 };
 const B = {
   id: "B",
   label: "B · 210 元 / 45 次",
   priceCents: 21_000,
   rides: 45,
-  validityDays: 30,
+  validityDays: 31,
 };
 
 function calendarFor(startDate, endDate, holidays = HOLIDAY_DAYS) {
@@ -161,6 +161,13 @@ test("默认参数：全年最优、A/B 混用、与参照 DP 一致", () => {
   assert.ok(analysis.best.byPack.B.count > 0, "应混用 B 票");
   assert.equal(analysis.best.singlesCount, 0);
   assert.equal(analysis.best.totalWastedRides, 14);
+  assert.equal(defaultPacks()[0].validityDays, 31, "默认有效期应为 31 天");
+  const firstPurchase = analysis.best.purchases[0];
+  assert.equal(
+    firstPurchase.validUntil,
+    addDays(firstPurchase.purchaseDate, 30),
+    "31 天有效期 = 购买日 + 30 天",
+  );
   assertPlanInvariants(analysis.best, analysis.calendar);
 
   const trips = analysis.calendar.trips.map((trip) => trip.date);
@@ -204,8 +211,8 @@ test("2027 春节：A 票在假期窗口里过渡，优于只用 B", () => {
   const aPurchases = best.purchases.filter((purchase) => purchase.packId === "A");
   assert.equal(aPurchases.length, 1);
   assert.equal(aPurchases[0].purchaseDate, "2027-02-02");
-  assert.equal(aPurchases[0].used, 33);
-  assert.equal(aPurchases[0].wasted, 2);
+  assert.equal(aPurchases[0].used, 35);
+  assert.equal(aPurchases[0].wasted, 0);
   assert.ok(
     best.purchases.some((purchase) => purchase.packId === "B"),
     "应混用 B",
@@ -218,7 +225,7 @@ test("2027 春节：A 票在假期窗口里过渡，优于只用 B", () => {
   assert.equal(onlyB.singlesCount, 0);
   assert.equal(
     onlyB.purchases.find((purchase) => purchase.purchaseDate === "2027-02-02").wasted,
-    12,
+    10,
   );
 
   assert.equal(
@@ -242,15 +249,15 @@ test("合成的 9 天假期：单程票过渡、节后开票可用于任意行�
   assert.equal(calendar.stats.trips, 88);
 
   const best = solveCalendar(calendar, [A, B]);
-  assert.equal(best.totalCents, 49_000);
-  assert.ok(best.singlesCount > 0, "应使用单程票");
-  assert.equal(best.totalWastedRides, 1);
+  assert.equal(best.totalCents, 48_000);
+  assert.equal(best.singlesCount, 6, "应使用单程票过渡");
+  assert.equal(best.totalWastedRides, 8);
   assertPlanInvariants(best, calendar);
 
   const packStarts = best.purchases
     .filter((purchase) => purchase.kind === "pack")
     .map((purchase) => purchase.purchaseDate);
-  assert.ok(packStarts.some((date) => date > "2027-01-13"), "假期后应开新票");
+  assert.deepEqual(packStarts, ["2027-01-18", "2027-02-18"]);
   assert.equal(
     packStarts.some((date) => date >= "2027-01-05" && date <= "2027-01-13"),
     false,
@@ -258,8 +265,8 @@ test("合成的 9 天假期：单程票过渡、节后开票可用于任意行�
   );
 
   const onlyB = solveCalendar(calendar, [B]);
-  assert.equal(onlyB.totalCents, 50_000);
-  assert.ok(onlyB.singlesCount > 0);
+  assert.equal(onlyB.totalCents, 48_000);
+  assert.equal(onlyB.singlesCount, 6);
 
   assert.equal(
     bruteForceSolve({
@@ -268,7 +275,7 @@ test("合成的 9 天假期：单程票过渡、节后开票可用于任意行�
       singleFareCents: 1000,
       allowSingle: true,
     }),
-    49_000,
+    48_000,
   );
 
   const packsOnly = solveCalendar(calendar, [A, B], { allowSingle: false });
@@ -438,4 +445,110 @@ test("不再把假期窗口硬塞给新票：纯计次票对照更贵或相同",
   assert.ok(withSingles.totalCents <= packsOnly.totalCents);
   assert.ok(packsOnly.totalCents > withSingles.totalCents);
   assert.ok(withSingles.singlesCount > 0);
+});
+
+test("单程票后置：46 程得到 B + 单程，而不是先单程再 B", () => {
+  const workdays = [];
+  let date = "2026-12-01";
+  while (workdays.length < 23) {
+    const dow = weekdayIndex(date);
+    if (dow !== 0 && dow !== 6) workdays.push(date);
+    date = addDays(date, 1);
+  }
+  const trips = workdays.flatMap((day) => [day, day]);
+  assert.equal(trips.length, 46);
+
+  const best = solve({
+    trips,
+    packs: [A, B],
+    dayCount: 23,
+    singleFareCents: 1000,
+    allowSingle: true,
+  });
+
+  assert.equal(best.totalCents, 22_000);
+  assert.deepEqual(
+    best.purchases.map((purchase) => purchase.kind),
+    ["pack", "single"],
+  );
+  assert.equal(best.purchases[0].packId, "B");
+  assert.equal(best.purchases[0].used, 45);
+  assert.equal(best.purchases[1].purchaseDate, trips[45]);
+  assert.equal(
+    bruteForceSolve({
+      trips,
+      packs: [A, B],
+      singleFareCents: 1000,
+      allowSingle: true,
+    }),
+    22_000,
+  );
+});
+
+test("手动休息日（年假）：扣减工作日与行程，周末/非法日期不计", () => {
+  const base = buildCalendar({
+    startDate: "2027-01-04",
+    endDate: "2027-01-10",
+    holidays: HOLIDAY_DAYS,
+    dataYears: HOLIDAY_META.years,
+  });
+  assert.equal(base.stats.workdays, 5);
+  assert.equal(base.stats.trips, 10);
+
+  const withLeaves = buildCalendar({
+    startDate: "2027-01-04",
+    endDate: "2027-01-10",
+    holidays: HOLIDAY_DAYS,
+    dataYears: HOLIDAY_META.years,
+    manualRestDays: ["2027-01-05", "2027-01-09", "2027-02-30", "2027-01-05"],
+  });
+  assert.equal(withLeaves.stats.workdays, 4);
+  assert.equal(withLeaves.stats.trips, 8);
+  assert.equal(withLeaves.stats.manualLeaveDays, 1);
+
+  const byDate = Object.fromEntries(withLeaves.days.map((day) => [day.date, day]));
+  assert.equal(byDate["2027-01-05"].kind, "leave");
+  assert.equal(byDate["2027-01-05"].isWorkday, false);
+  assert.equal(byDate["2027-01-05"].leave, true);
+  assert.equal(byDate["2027-01-09"].kind, "weekend");
+  assert.equal(byDate["2027-01-09"].isWorkday, false);
+  assert.equal(byDate["2027-01-09"].leave, true);
+
+  // 调休补班日也可以标成年假：不再算工作日，也不再算补班工作日。
+  const makeupBase = buildCalendar({
+    startDate: "2027-01-25",
+    endDate: "2027-02-01",
+    holidays: HOLIDAY_DAYS,
+    dataYears: HOLIDAY_META.years,
+  });
+  const makeup = buildCalendar({
+    startDate: "2027-01-25",
+    endDate: "2027-02-01",
+    holidays: HOLIDAY_DAYS,
+    dataYears: HOLIDAY_META.years,
+    manualRestDays: ["2027-01-31"],
+  });
+  assert.equal(makeupBase.stats.makeupWorkdays, 1);
+  assert.equal(makeup.stats.makeupWorkdays, 0);
+  assert.equal(makeup.stats.manualLeaveDays, 1);
+  assert.equal(makeup.stats.workdays, makeupBase.stats.workdays - 1);
+
+  // analyze 会把年假透传到主日历与 1/2/3/5 年敏感性日历。
+  const analysis = analyze({
+    startDate: "2027-01-04",
+    years: 1,
+    holidays: HOLIDAY_DAYS,
+    dataYears: HOLIDAY_META.years,
+    holidayNames: HOLIDAY_NAMES,
+    manualRestDays: ["2027-01-05"],
+    packs: defaultPacks(),
+    singleFareCents: 1000,
+    allowSingle: true,
+  });
+  assert.equal(analysis.calendar.stats.manualLeaveDays, 1);
+  assert.equal(
+    analysis.sensitivity.find((row) => row.years === 1).calendar.stats.manualLeaveDays,
+    1,
+  );
+  assert.equal(analysis.calendar.stats.trips, analysis.best.trips);
 });

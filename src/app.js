@@ -4,11 +4,17 @@ import {
   HOLIDAY_NAMES,
 } from "./holidays.generated.js";
 import {
+  DEFAULT_VALIDITY_DAYS,
+  addDays,
   analyze,
+  daysInMonth,
   defaultPacks,
   defaultStartDate,
+  isISODate,
   todayInShanghai,
+  toISO,
   validateConfig,
+  weekdayIndex,
 } from "./engine.js";
 import { money, yuan } from "./format.js";
 
@@ -69,6 +75,10 @@ const els = {
   panelSchedule: document.querySelector("#panel-schedule"),
   panelTrace: document.querySelector("#panel-trace"),
   sensitivityNote: document.querySelector("#sensitivity-note"),
+  leaveSummary: document.querySelector("#leave-summary"),
+  leaveCalendar: document.querySelector("#leave-calendar"),
+  leaveYearChips: document.querySelector("#leave-year-chips"),
+  clearLeaves: document.querySelector("#clear-leaves"),
   tabs: [...document.querySelectorAll(".tab")],
 };
 
@@ -76,6 +86,8 @@ let state = loadState();
 let imported = { days: {}, names: {}, years: [], completeYears: [], files: [] };
 let saveTimer = 0;
 let computeTimer = 0;
+/** 重渲染后需要恢复焦点的年假日期（键盘连续切换不丢位置）。 */
+let pendingLeaveFocus = "";
 
 /* ------------------------------------------------------------------ */
 /* 状态读写                                                            */
@@ -88,6 +100,7 @@ function createDefaultState() {
     years: 1,
     ridesPerWorkday: 2,
     allowSingle: true,
+    manualRestDays: [],
     packs: defaultPacks().map((pack) => ({
       id: pack.id,
       priceCents: pack.priceCents,
@@ -95,6 +108,11 @@ function createDefaultState() {
       validityDays: pack.validityDays,
     })),
   };
+}
+
+function normalizeLeaveDays(value) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((date) => typeof date === "string" && isISODate(date)))].sort();
 }
 
 function validPackShape(pack) {
@@ -148,6 +166,7 @@ function loadState() {
         typeof parsed.allowSingle === "boolean"
           ? parsed.allowSingle
           : fallback.allowSingle,
+      manualRestDays: normalizeLeaveDays(parsed.manualRestDays),
       packs: unique.length > 0 ? unique : fallback.packs,
     };
   } catch {
@@ -265,7 +284,7 @@ function nextPackId() {
 }
 
 function renderControls() {
-  els.singleFare.value = (state.singleFareCents / 100).toFixed(2);
+  els.singleFare.value = yuan(state.singleFareCents);
   els.startDate.min = TODAY;
   els.startDate.value = state.startDate;
   els.years.value = String(state.years);
@@ -413,7 +432,7 @@ function bindEvents() {
       id: nextPackId(),
       priceCents: 20_000,
       rides: 40,
-      validityDays: 30,
+      validityDays: DEFAULT_VALIDITY_DAYS,
     });
     renderPackRows();
     scheduleCompute(true);
@@ -460,6 +479,43 @@ function bindEvents() {
     imported = { days: {}, names: {}, years: [], completeYears: [], files: [] };
     els.importStatus.style.color = "";
     renderControls();
+    scheduleCompute(true);
+  });
+
+  els.leaveCalendar.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-leave-date]");
+    if (!button) return;
+    const date = button.dataset.leaveDate;
+    const index = state.manualRestDays.indexOf(date);
+    if (index >= 0) {
+      state.manualRestDays.splice(index, 1);
+    } else {
+      state.manualRestDays.push(date);
+      state.manualRestDays.sort();
+    }
+    pendingLeaveFocus = date;
+    scheduleCompute(true);
+  });
+
+  els.leaveYearChips.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-scroll-year]");
+    if (!button) return;
+    const target = els.leaveCalendar.querySelector(
+      `#leave-year-${button.dataset.scrollYear}`,
+    );
+    if (!target) return;
+    const reduceMotion = window.matchMedia?.(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+    els.leaveCalendar.scrollTo({
+      top: Math.max(0, target.offsetTop - 8),
+      behavior: reduceMotion ? "auto" : "smooth",
+    });
+  });
+
+  els.clearLeaves.addEventListener("click", () => {
+    if (state.manualRestDays.length === 0) return;
+    state.manualRestDays = [];
     scheduleCompute(true);
   });
 
@@ -526,6 +582,7 @@ function computeAndRender() {
       partialYears: partialImports,
       holidayNames: { ...HOLIDAY_NAMES, ...imported.names },
       ridesPerWorkday: state.ridesPerWorkday,
+      manualRestDays: state.manualRestDays,
       packs,
       singleFareCents: state.singleFareCents,
       allowSingle: state.allowSingle,
@@ -572,6 +629,10 @@ function renderError(errors) {
   els.timelineLegend.innerHTML = "";
   els.comparison.innerHTML = `<p class="field-note">输入有误</p>`;
   els.sensitivityBody.innerHTML = `<tr><td colspan="6" class="empty">输入有误</td></tr>`;
+  els.leaveSummary.textContent = "—";
+  els.leaveCalendar.innerHTML = `<p class="field-note">修正输入后显示日历。</p>`;
+  els.leaveYearChips.innerHTML = "";
+  els.clearLeaves.hidden = state.manualRestDays.length === 0;
 }
 
 function hideError() {
@@ -589,6 +650,7 @@ function renderResults(analysis) {
 
   renderWarning(analysis);
   renderHero(analysis);
+  renderLeaveCalendar(analysis);
   renderInsights(analysis);
   renderSchedule(best);
   renderTrace(best);
@@ -646,7 +708,8 @@ function renderHero(analysis) {
 
   els.heroRange.textContent =
     `${dotDate(calendar.startDate)} – ${dotDate(calendar.endDate)} · ` +
-    `${stats.days} 天 · ${stats.workdays} 个工作日`;
+    `${stats.days} 天 · ${stats.workdays} 个工作日` +
+    (stats.manualLeaveDays > 0 ? ` · 年假 ${stats.manualLeaveDays} 天` : "");
 
   const mixParts = Object.values(best.byPack)
     .filter((bucket) => bucket.count > 0 && (bucket.id !== "S" || analysis.config.allowSingle))
@@ -946,6 +1009,160 @@ function renderSensitivity(analysis) {
     })
     .join("");
   els.sensitivityNote.hidden = !hasMissing;
+}
+
+/* ------------------------------------------------------------------ */
+/* 年假日历                                                            */
+/* ------------------------------------------------------------------ */
+
+const LEAVE_KIND_LABELS = {
+  weekday: "工作日",
+  makeup: "调休补班",
+  weekend: "周末",
+  holiday: "法定休息日",
+  leave: "年假",
+  "unknown-weekday": "工作日（年份数据未知）",
+  "unknown-weekend": "周末（年份数据未知）",
+};
+
+/** 起点月到终点月之间的所有月份。 */
+function monthsInRange(startDate, endDate) {
+  const months = [];
+  let year = Number(startDate.slice(0, 4));
+  let month = Number(startDate.slice(5, 7));
+  const endYear = Number(endDate.slice(0, 4));
+  const endMonth = Number(endDate.slice(5, 7));
+  while (year < endYear || (year === endYear && month <= endMonth)) {
+    months.push({ year, month });
+    month += 1;
+    if (month > 12) {
+      month = 1;
+      year += 1;
+    }
+  }
+  return months;
+}
+
+function leaveDayAriaLabel(day, holidayNames) {
+  const parts = [day.date, LEAVE_KIND_LABELS[day.kind] ?? day.kind];
+  const name = holidayNames[day.date];
+  if (name) parts.push(name);
+  if (day.leave && day.kind !== "leave") parts.push("已标记年假（该日本来不办公）");
+  else if (day.leave) parts.push("已标记年假，再点一次取消");
+  else if (day.isWorkday) parts.push("点一下标为年假");
+  return parts.join(" · ");
+}
+
+function renderLeaveMonth(year, month, byDate, startDate, endDate, holidayNames) {
+  const first = toISO(year, month, 1);
+  const total = daysInMonth(year, month);
+  const lead = (weekdayIndex(first) + 6) % 7; // 周一开头
+  const cells = [];
+  let leaveCount = 0;
+  for (let i = 0; i < lead; i += 1) {
+    cells.push('<span class="cal-day is-void" aria-hidden="true"></span>');
+  }
+  for (let dayNumber = 1; dayNumber <= total; dayNumber += 1) {
+    const iso = toISO(year, month, dayNumber);
+    const day = iso >= startDate && iso <= endDate ? byDate.get(iso) : null;
+    if (!day) {
+      cells.push('<span class="cal-day is-void" aria-hidden="true"></span>');
+      continue;
+    }
+    if (day.kind === "leave") leaveCount += 1;
+    const classes = ["cal-day", `is-${day.kind}`];
+    if (!day.yearKnown) classes.push("is-unknown");
+    if (day.leave && day.kind !== "leave") classes.push("is-extra-leave");
+    if (iso === TODAY) classes.push("is-today");
+    const disabled = !day.isWorkday && !day.leave;
+    const pressed = day.leave
+      ? ' aria-pressed="true"'
+      : day.isWorkday
+        ? ' aria-pressed="false"'
+        : "";
+    const label = escapeHtml(leaveDayAriaLabel(day, holidayNames));
+    cells.push(
+      `<button type="button" class="${classes.join(" ")}" data-leave-date="${iso}"${disabled ? " disabled" : ""}${pressed} aria-label="${label}" title="${label}">${dayNumber}</button>`,
+    );
+  }
+  const trailing = (7 - ((lead + total) % 7)) % 7;
+  for (let i = 0; i < trailing; i += 1) {
+    cells.push('<span class="cal-day is-void" aria-hidden="true"></span>');
+  }
+  return `<div class="cal-month">
+      <h5>${month} 月${leaveCount > 0 ? `<span class="cal-month-leave">年假 ${leaveCount}</span>` : ""}</h5>
+      <div class="cal-weekdays" aria-hidden="true"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+      <div class="cal-grid" role="group" aria-label="${year} 年 ${month} 月">${cells.join("")}</div>
+    </div>`;
+}
+
+function renderLeaveCalendar(analysis) {
+  if (!analysis?.calendar) return;
+  const { calendar } = analysis;
+  const stats = calendar.stats;
+  const ridesPerDay = analysis.config.ridesPerWorkday;
+  const workdaysBefore = stats.workdays + stats.manualLeaveDays;
+  const tripsBefore = stats.trips + stats.manualLeaveDays * ridesPerDay;
+  const outside = state.manualRestDays.filter(
+    (date) => date < calendar.startDate || date > calendar.endDate,
+  ).length;
+
+  const summary = [
+    stats.manualLeaveDays > 0 ? `已用年假 ${stats.manualLeaveDays} 天` : "还没有标记年假",
+    `工作日 ${workdaysBefore} → ${stats.workdays}`,
+    `行程 ${tripsBefore} → ${stats.trips}`,
+  ];
+  if (outside > 0) summary.push(`区间外 ${outside} 天暂不生效`);
+  els.leaveSummary.textContent = summary.join(" · ");
+  els.clearLeaves.hidden = state.manualRestDays.length === 0;
+
+  const byDate = new Map(calendar.days.map((day) => [day.date, day]));
+  const holidayNames = { ...HOLIDAY_NAMES, ...imported.names };
+  const months = monthsInRange(calendar.startDate, calendar.endDate);
+  const byYear = new Map();
+  for (const item of months) {
+    if (!byYear.has(item.year)) byYear.set(item.year, []);
+    byYear.get(item.year).push(item.month);
+  }
+
+  // 重渲染会替换整个网格：先保存滚动位置，避免点一天就跳回顶部。
+  const scrollTop = els.leaveCalendar.scrollTop;
+  const html = [];
+  for (const [year, monthList] of byYear) {
+    html.push(
+      `<section class="cal-year" id="leave-year-${year}"><h4>${year} 年</h4><div class="cal-months">`,
+    );
+    for (const month of monthList) {
+      html.push(
+        renderLeaveMonth(
+          year,
+          month,
+          byDate,
+          calendar.startDate,
+          calendar.endDate,
+          holidayNames,
+        ),
+      );
+    }
+    html.push("</div></section>");
+  }
+  els.leaveCalendar.innerHTML = html.join("");
+  els.leaveCalendar.scrollTop = scrollTop;
+
+  els.leaveYearChips.innerHTML = [...byYear.keys()]
+    .map(
+      (year) =>
+        `<button class="cal-year-chip" type="button" data-scroll-year="${year}">${year} 年</button>`,
+    )
+    .join("");
+
+  if (pendingLeaveFocus) {
+    const button = els.leaveCalendar.querySelector(
+      `button[data-leave-date="${pendingLeaveFocus}"]`,
+    );
+    pendingLeaveFocus = "";
+    button?.focus({ preventScroll: true });
+  }
 }
 
 /* ------------------------------------------------------------------ */

@@ -4,7 +4,7 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "上海地铁计次票最优搭配计算器：法定工作日 + 30 天有效期 + A/B 混用 + O(n) DP",
+  "description": "上海地铁计次票最优搭配计算器：法定工作日 + 年假 + 31 天有效期 + A/B 混用 + O(n) DP",
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test test/",

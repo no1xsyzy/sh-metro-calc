@@ -1,15 +1,16 @@
 // 上海地铁计次票规划器 —— 纯计算引擎（不依赖 DOM）
 //
 // 核心模型：把区间内所有“行程”按时间排成 1..R（同一天两程日期相同），
-// 在「已覆盖前 r 次行程」上做一维 DP。每个转移 = 买一张票 + 用掉它。
+// 求「从第 r 次行程覆盖到区间结束」的最低支出 h[r]，每个转移 = 买一张票 + 用掉它。
 //
-//   f[0] = 0
-//   单程票边： f[r+1]        = min(f[r+1],        f[r] + x)
-//   计次票边： f[r + m_k(r)] = min(f[r + m_k(r)], f[r] + p_k)
-//     e_k(r) = max{ j : t_j <= t_{r+1} + V_k - 1 }   // 窗口内最远第几次行程
-//     m_k(r) = min(c_k, e_k(r) - r)                   // 这张票最多覆盖几次
+//   h[R+1] = 0
+//   单程票边： h[r]        = min(h[r],        x + h[r+1])
+//   计次票边： h[r]        = min(h[r],        p_k + h[r + m_k(r)])
+//     m_k(r) = min(c_k, max{ m : t_{r+m-1} <= t_r + V_k - 1 })  // 这张票最多覆盖几次
 //
-// 因为 f 只依赖「已覆盖次数」，单程票边可以单独推进 r，所以下一张计次票
+// 从后往前递推后，再从 h[1] 正向重建：优先走计次票边（覆盖次数多者优先），
+// 没有计次票落在最优路径上时才用单程票 —— 等价于「单程票后置」。
+// 因为 h 只依赖「还没覆盖的行程」，单程票边可以单独推进 r，所以下一张计次票
 // 不必从紧接着的行程开始：可以先付几次单程票，过完长假再开新票。
 // 复杂度 O(R * K * c_max)，c_max = 45，即 O(n)。
 
@@ -20,6 +21,8 @@ export { money };
 export const DAY_MS = 86_400_000;
 export const START_FLOOR = "2026-12-01";
 export const SINGLE_ID = "S";
+/** 计次票默认有效期：首次使用当天起 31 个自然日（购买日 + 30 天）。 */
+export const DEFAULT_VALIDITY_DAYS = 31;
 
 export const DEFAULT_PACKS = Object.freeze([
   Object.freeze({
@@ -27,14 +30,14 @@ export const DEFAULT_PACKS = Object.freeze([
     label: "A · 190 元 / 35 次",
     priceCents: 19_000,
     rides: 35,
-    validityDays: 30,
+    validityDays: DEFAULT_VALIDITY_DAYS,
   }),
   Object.freeze({
     id: "B",
     label: "B · 210 元 / 45 次",
     priceCents: 21_000,
     rides: 45,
-    validityDays: 30,
+    validityDays: DEFAULT_VALIDITY_DAYS,
   }),
 ]);
 
@@ -213,6 +216,7 @@ export function validateConfig({
  * @param {number[]} [options.dataYears] 有完整官方数据的年份
  * @param {number[]} [options.partialYears] 只导入了部分日期的年份（仍算未知年份）
  * @param {number} [options.ridesPerWorkday]
+ * @param {string[]} [options.manualRestDays] 手动标记的年假休息日（YYYY-MM-DD）
  */
 export function buildCalendar({
   startDate,
@@ -222,6 +226,7 @@ export function buildCalendar({
   dataYears = [],
   partialYears = [],
   ridesPerWorkday = 2,
+  manualRestDays = [],
 }) {
   if (!isISODate(startDate)) throw new Error("起始日期格式不正确。");
   if (!Number.isInteger(ridesPerWorkday) || ridesPerWorkday < 1) {
@@ -237,6 +242,10 @@ export function buildCalendar({
   const knownYears = new Set(dataYears.map(Number));
   const partialYearSet = new Set(partialYears.map(Number));
   const hasHoliday = (date) => Object.prototype.hasOwnProperty.call(holidays, date);
+  // 年假只记录日期；非法日期直接忽略，重复日期自然去重。
+  const leaveDays = new Set(
+    (Array.isArray(manualRestDays) ? manualRestDays : []).filter(isISODate),
+  );
 
   const days = [];
   const trips = [];
@@ -245,6 +254,7 @@ export function buildCalendar({
   let workdays = 0;
   let holidayOffDays = 0;
   let makeupWorkdays = 0;
+  let manualLeaveDays = 0;
 
   for (let date = startDate; date <= endDate; date = addDays(date, 1)) {
     const dateYear = Number(date.slice(0, 4));
@@ -252,23 +262,23 @@ export function buildCalendar({
     const markerKnown = hasHoliday(date);
     const marker = markerKnown ? holidays[date] : undefined;
     const yearKnown = knownYears.has(dateYear);
+    const leave = leaveDays.has(date);
 
+    // 先按法定节假日/补班/周末规则算“基础工作日”，年假只在此基础上做减法。
     let kind;
-    let isWorkday;
+    let baseIsWorkday;
     if (marker === 0) {
       kind = "holiday";
-      isWorkday = false;
-      holidayOffDays += 1;
+      baseIsWorkday = false;
     } else if (marker === 1) {
       kind = "makeup";
-      isWorkday = true;
-      makeupWorkdays += 1;
+      baseIsWorkday = true;
     } else if (dow === 0 || dow === 6) {
       kind = "weekend";
-      isWorkday = false;
+      baseIsWorkday = false;
     } else {
       kind = "weekday";
-      isWorkday = true;
+      baseIsWorkday = true;
     }
 
     if (!yearKnown) {
@@ -278,6 +288,12 @@ export function buildCalendar({
       else if (kind === "weekend") kind = "unknown-weekend";
     }
 
+    const isWorkday = baseIsWorkday && !leave;
+    if (leave && baseIsWorkday) kind = "leave";
+
+    if (marker === 0) holidayOffDays += 1;
+    if (marker === 1 && isWorkday) makeupWorkdays += 1;
+    if (leave && baseIsWorkday) manualLeaveDays += 1;
     if (isWorkday) workdays += 1;
 
     const dayIndex = days.length;
@@ -288,6 +304,7 @@ export function buildCalendar({
       kind,
       isWorkday,
       yearKnown,
+      leave,
       trips: isWorkday ? ridesPerWorkday : 0,
     });
 
@@ -304,6 +321,7 @@ export function buildCalendar({
     trips: trips.length,
     holidayOffDays,
     makeupWorkdays,
+    manualLeaveDays,
     unknownYears: [...unknownYears].sort((a, b) => a - b),
     partialYears: [...partialInRange].sort((a, b) => a - b),
     dataComplete: unknownYears.size === 0,
@@ -318,6 +336,21 @@ export function buildCalendar({
 /* ------------------------------------------------------------------ */
 /* DP                                                                 */
 /* ------------------------------------------------------------------ */
+
+/** 从第 startIndex 次行程当天开票，V 天窗口 + 票面次数内最多连续覆盖几次。 */
+function maxCoverFrom(tripDates, startIndex, pack) {
+  if (startIndex >= tripDates.length) return 0;
+  const lastDate = addDays(tripDates[startIndex], pack.validityDays - 1);
+  let covered = 0;
+  while (
+    covered < pack.rides &&
+    startIndex + covered < tripDates.length &&
+    tripDates[startIndex + covered] <= lastDate
+  ) {
+    covered += 1;
+  }
+  return covered;
+}
 
 function emptyResult(dayCount, reason = null) {
   return {
@@ -348,6 +381,10 @@ function emptyResult(dayCount, reason = null) {
  * @param {number} options.dayCount 统计区间自然日数（用于日均）
  * @param {number} [options.singleFareCents]
  * @param {boolean} [options.allowSingle]
+ *
+ * 同价取舍：在保证总价最低的前提下，逐段优先买计次票（同一时点取覆盖行程更多
+ * 的那张），只有在没有任何计次票能落在最优路径上时才用单程票。于是单程票会被
+ * 推到后面（例如 46 程得到 B(45) + 单程(1)，而不是 单程 + B）。
  */
 export function solve({
   trips,
@@ -378,85 +415,79 @@ export function solve({
     };
   }
 
-  const f = new Float64Array(R + 1);
-  f.fill(Number.POSITIVE_INFINITY);
-  f[0] = 0;
-  const choice = new Array(R + 1).fill(null);
+  // 反向 DP：h[r] = 覆盖第 r..R-1 次行程的最低支出。
+  const h = new Float64Array(R + 1);
+  h.fill(Number.POSITIVE_INFINITY);
+  h[R] = 0;
 
-  for (let r = 0; r < R; r += 1) {
-    if (!Number.isFinite(f[r])) continue;
-
-    // 单程票边：覆盖第 r+1 次行程（0-based 的 trips[r]），随时可用。
-    if (singlePrice !== null) {
-      const cost = f[r] + singlePrice;
-      if (cost < f[r + 1]) {
-        f[r + 1] = cost;
-        choice[r + 1] = {
-          kind: "single",
-          pack: null,
-          from: r,
-          to: r + 1,
-          used: 1,
-          priceCents: singlePrice,
-        };
-      }
-    }
-
-    // 计次票边：从下一次未覆盖行程当天开票，最多覆盖 m 次。
+  for (let r = R - 1; r >= 0; r -= 1) {
+    let best = singlePrice === null ? Number.POSITIVE_INFINITY : singlePrice + h[r + 1];
     for (const pack of validPacks) {
-      const startDate = trips[r];
-      const windowLastDate = addDays(startDate, pack.validityDays - 1);
-      const maxRides = Math.min(R - r, pack.rides);
-      let m = 0;
-      while (m < maxRides && trips[r + m] <= windowLastDate) m += 1;
+      const m = maxCoverFrom(trips, r, pack);
       if (m === 0) continue;
-
-      const cost = f[r] + pack.priceCents;
-      if (cost < f[r + m]) {
-        f[r + m] = cost;
-        choice[r + m] = {
-          kind: "pack",
-          pack,
-          from: r,
-          to: r + m,
-          used: m,
-          priceCents: pack.priceCents,
-        };
-      }
+      const cost = pack.priceCents + h[r + m];
+      if (cost < best) best = cost;
     }
+    h[r] = best;
   }
 
-  if (!Number.isFinite(f[R])) {
+  if (!Number.isFinite(h[0])) {
     return {
       ...emptyResult(dayCount, "在给定票种下无法覆盖全部行程。"),
       trips: R,
     };
   }
 
-  // 回溯最优路径：从 f[R] 一路回到 f[0]。
+  // 正向重建：每一步都走「当前在最优路径上」的边；计次票优先、覆盖更多者优先。
   const trace = [];
-  let cursor = R;
-  while (cursor > 0) {
-    const step = choice[cursor];
-    if (!step) {
-      return {
-        ...emptyResult(dayCount, "DP 回溯失败。"),
-        trips: R,
-      };
+  let cursor = 0;
+  let spent = 0;
+  while (cursor < R) {
+    let pick = null;
+    for (const pack of validPacks) {
+      const m = maxCoverFrom(trips, cursor, pack);
+      if (m === 0) continue;
+      if (pack.priceCents + h[cursor + m] !== h[cursor]) continue;
+      if (!pick || m > pick.m) pick = { pack, m };
     }
-    trace.push({
-      rBefore: step.from,
-      rAfter: cursor,
-      used: step.used,
-      kind: step.kind,
-      pack: step.pack,
-      priceCents: step.priceCents,
-      fBeforeCents: f[step.from],
-      fAfterCents: f[cursor],
-    });
-    cursor = step.from;
+
+    if (pick) {
+      trace.push({
+        rBefore: cursor,
+        rAfter: cursor + pick.m,
+        used: pick.m,
+        kind: "pack",
+        pack: pick.pack,
+        priceCents: pick.pack.priceCents,
+        fBeforeCents: spent,
+        fAfterCents: spent + pick.pack.priceCents,
+      });
+      spent += pick.pack.priceCents;
+      cursor += pick.m;
+      continue;
+    }
+
+    if (singlePrice !== null && singlePrice + h[cursor + 1] === h[cursor]) {
+      trace.push({
+        rBefore: cursor,
+        rAfter: cursor + 1,
+        used: 1,
+        kind: "single",
+        pack: null,
+        priceCents: singlePrice,
+        fBeforeCents: spent,
+        fAfterCents: spent + singlePrice,
+      });
+      spent += singlePrice;
+      cursor += 1;
+      continue;
+    }
+
+    return {
+      ...emptyResult(dayCount, "DP 回溯失败。"),
+      trips: R,
+    };
   }
-  trace.reverse();
 
   const purchases = trace.map((step, index) => {
     const isSingle = step.kind === "single";
@@ -530,7 +561,7 @@ export function solve({
   for (const pack of validPacks) orderedByPack[pack.id] = byPack[pack.id];
   orderedByPack[SINGLE_ID] = byPack[SINGLE_ID];
 
-  const totalCents = f[R];
+  const totalCents = h[0];
 
   return {
     feasible: true,
@@ -620,20 +651,6 @@ function longestNonWorkGap(calendar, fromDate, toDate) {
     }
   }
   return best;
-}
-
-function maxCoverFrom(tripDates, startIndex, pack) {
-  if (startIndex >= tripDates.length) return 0;
-  const lastDate = addDays(tripDates[startIndex], pack.validityDays - 1);
-  let covered = 0;
-  while (
-    covered < pack.rides &&
-    startIndex + covered < tripDates.length &&
-    tripDates[startIndex + covered] <= lastDate
-  ) {
-    covered += 1;
-  }
-  return covered;
 }
 
 /** 长假窗口里 A/B 混用通常比硬塞大票更省；找一张“用更小票”的购票记录来解释。 */
@@ -776,7 +793,7 @@ export function buildInsights({
             `${formatDateCN(group.startDate)} 到 ${formatDateCN(group.endDate)} 的零星行程，` +
             `中间有 ${bestGap.days} 天无通勤${holidayText}；` +
             `等到 ${formatDateCN(next.purchase.purchaseDate)} 再开「${next.purchase.label}」，` +
-            "不让 30 天有效期消耗在假期里。",
+            `不让 ${next.purchase.validityDays} 天有效期消耗在假期里。`,
         });
       } else if (!next) {
         insights.push({
@@ -801,7 +818,7 @@ export function buildInsights({
       text:
         `有效期内坐不完的次数按已付成本计入` +
         (lastPack ? `（最后一张「${lastPack.label}」剩 ${lastPack.wasted} 次）` : "") +
-        "；这是 30 天窗口与假期共同造成的，属于正常损耗。",
+        "；这是计次票有效期与假期共同造成的，属于正常损耗。",
     });
   }
 
@@ -838,6 +855,7 @@ export function analyze({
   partialYears = [],
   holidayNames = {},
   ridesPerWorkday = 2,
+  manualRestDays = [],
   packs,
   singleFareCents = 1000,
   allowSingle = true,
@@ -852,6 +870,7 @@ export function analyze({
     dataYears,
     partialYears,
     ridesPerWorkday,
+    manualRestDays,
   });
 
   const best = runWithConfig(calendar, normalizedPacks, singleFareCents, allowSingle);
@@ -883,6 +902,7 @@ export function analyze({
       dataYears,
       partialYears,
       ridesPerWorkday,
+      manualRestDays,
     });
     const result = runWithConfig(
       horizonCalendar,

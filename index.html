@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       name="description"
-      content="上海地铁计次票最优搭配计算器：按法定工作日、A/B 任意混用与单程票过渡，用 O(n) DP 算出最省钱的购票安排。"
+      content="上海地铁计次票最优搭配计算器：按法定工作日 + 可点选年假、31 天有效期、A/B 任意混用与单程票过渡，用 O(n) DP 算出最省钱的购票安排。"
     />
     <title>地铁计次票 · 最优搭配计算器</title>
     <link rel="stylesheet" href="./styles.css" />
@@ -21,6 +21,9 @@
           <small>最优搭配计算器</small>
         </span>
       </a>
+      <nav class="topbar-nav" aria-label="页面导航">
+        <a class="topbar-link" href="./method.html">DP 模型解释</a>
+      </nav>
       <div class="topbar-meta">
         <span class="status-dot" aria-hidden="true"></span>
         <span id="data-badge">法定节假日数据加载中…</span>
@@ -32,7 +35,7 @@
         <section class="card">
           <div class="card-head">
             <h2>通勤参数</h2>
-            <span class="hint">改哪算哪</span>
+            <span class="hint">即改即算</span>
           </div>
 
           <div class="field">
@@ -43,12 +46,14 @@
                 id="single-fare"
                 type="number"
                 inputmode="decimal"
-                min="0.01"
-                step="0.01"
-                value="10.00"
+                min="1"
+                step="1"
+                value="10"
               />
             </div>
-            <p class="field-note">用于单程票过渡与“对比全程单程票”的基线。</p>
+            <p class="field-note">
+              上下按钮每次 ±1 元。用于单程票过渡与“对比全程单程票”的基线。
+            </p>
           </div>
 
           <div class="field-row">
@@ -80,13 +85,6 @@
                 <option value="4">4 次</option>
               </select>
             </div>
-            <div class="field checkbox-field">
-              <label class="checkbox-row" for="allow-single">
-                <input id="allow-single" type="checkbox" checked />
-                <span>允许单程票参与最优组合</span>
-              </label>
-              <p class="field-note">关掉后只看纯计次票（A/B 混用）的极限。</p>
-            </div>
           </div>
         </section>
 
@@ -94,6 +92,13 @@
           <div class="card-head">
             <h2>票种</h2>
             <button id="add-pack" class="btn ghost small" type="button">+ 添加票种</button>
+          </div>
+          <div class="field checkbox-field">
+            <label class="checkbox-row" for="allow-single">
+              <input id="allow-single" type="checkbox" checked />
+              <span>允许插入单程票</span>
+            </label>
+            <p class="field-note">关掉后只看纯计次票的极限</p>
           </div>
           <div id="pack-rows" class="pack-rows"></div>
           <p class="field-note">
@@ -161,6 +166,37 @@
           </div>
         </section>
 
+        <section class="card" id="leave-card">
+          <div class="card-head">
+            <h2>年假 · 手动休息日</h2>
+            <span class="hint">点工作日 = 休息</span>
+          </div>
+          <p id="leave-summary" class="data-line">—</p>
+          <div class="cal-legend" aria-hidden="true">
+            <span class="cal-key"><i class="cal-swatch is-work"></i>工作日</span>
+            <span class="cal-key"><i class="cal-swatch is-off"></i>周末 / 法定休</span>
+            <span class="cal-key"><i class="cal-swatch is-makeup"></i>调休补班</span>
+            <span class="cal-key"><i class="cal-swatch is-leave"></i>年假</span>
+            <span class="cal-key"><i class="cal-swatch is-unknown"></i>数据未知</span>
+          </div>
+          <div id="leave-year-chips" class="cal-years"></div>
+          <div
+            id="leave-calendar"
+            class="leave-calendar"
+            tabindex="0"
+            aria-label="年假日历：统计区间内全部日期"
+          ></div>
+          <div class="card-actions">
+            <button id="clear-leaves" class="btn small" type="button" hidden>
+              清除全部年假
+            </button>
+          </div>
+          <p class="field-note">
+            只在“工作日”上标记；周末和法定休息日本来就不通勤，调休补班日可以标为年假。
+            年假日期保存在本机，换起点/年限后仍保留（区间外的暂不生效）。
+          </p>
+        </section>
+
         <section class="card" id="insights-card">
           <div class="card-head">
             <h2>方案解读</h2>
@@ -203,6 +239,7 @@
           <div id="panel-schedule" role="tabpanel" aria-labelledby="tab-schedule" tabindex="0">
             <p class="table-note">
               每一行是一张票：购买日、有效期末、覆盖的行程区间和用掉/浪费的次数。
+              表格不设滚动，全部展开，方便整页截图。
             </p>
             <div class="table-scroll">
               <table class="data-table">
@@ -232,6 +269,7 @@
             <p class="table-note">
               每一行 = 一次转移（买一张票）。<strong>r</strong> 是买票前已覆盖的行程次数，
               <strong>m</strong> 是这张票覆盖的行程次数，<strong>f</strong> 是累计支出。
+              同样完整展开，不出现纵向滚动条。
             </p>
             <div class="table-scroll">
               <table class="data-table trace-table">
@@ -314,70 +352,14 @@
           </section>
         </div>
 
-        <section class="card method">
-          <div class="card-head">
-            <h2>DP 模型</h2>
-            <span class="hint">O(n) · 按“次”递推</span>
+        <section class="card method-teaser">
+          <div>
+            <h2>DP 模型解释</h2>
+            <p>
+              公式、同价取舍规则、正确性论证、复杂度与默认假设都在单独一页，正文只保留计算器和结果。
+            </p>
           </div>
-
-          <p>
-            把区间内所有行程按时间排成 1..R（同一天两程日期相同）。令
-            <code>f[r]</code> = 覆盖前 r 次行程的最低累计支出，<code>f[0] = 0</code>。
-            每次转移 = 买一张票，单程票和计次票都只是转移边：
-          </p>
-
-          <pre class="formula"><code>f[r+1]        = min( f[r+1],        f[r] + x )        // 单程票：随时可用
-
-e_k(r)        = max { j : t_j ≤ t_{r+1} + V_k − 1 }  // 窗口内最远第 j 次
-m_k(r)        = min( c_k, e_k(r) − r )                // 这张票最多覆盖几次
-f[r+m_k(r)]   = min( f[r+m_k(r)],   f[r] + p_k )      // 计次票 k</code></pre>
-
-          <div class="symbols">
-            <div><code>r</code><span>已覆盖的行程次数；不是“上一次买票的位置”</span></div>
-            <div><code>t_r</code><span>第 r 次行程的日期</span></div>
-            <div><code>x</code><span>单程票价；单程票边可以单独推进 r</span></div>
-            <div><code>c_k / p_k / V_k</code><span>票种 k 的次数 / 价格 / 有效期天数</span></div>
-            <div><code>e_k(r)</code><span>从下一次行程当天开票，V_k 天内最远覆盖到第几次</span></div>
-            <div><code>m_k(r)</code><span>这张票实际能带几次 = min(票面次数, 窗口内行程数)</span></div>
-            <div><code>f[R]</code><span>全区间最低总支出；回溯 <code>choice[]</code> 得到每张票</span></div>
-          </div>
-
-          <h3>怎么读转移结果</h3>
-          <ul class="method-list">
-            <li>
-              <code>f[r] + p_k</code> 是“买下这张票之后的累计花费”；如果它小于原来的
-              <code>f[r+m]</code>，就说明“前 r 次最优 + 这张 k 票”是覆盖到第 r+m 次的新最优。
-            </li>
-            <li>
-              <code>m_k(r)</code> 是这张票能带的次数：先看 30 天窗口，再用票面次数封顶。
-              35/45 是奇数次也没关系，DP 以“次”为单位，可以在同一天两程之间换票。
-            </li>
-            <li>
-              单程票边让 <code>r</code> 每次只前进 1，所以下一张计次票不必从紧接着的行程开始：
-              可以先付几次单程票，避开长假再开新票。A → B → A 的混排也天然合法。
-            </li>
-            <li>
-              每张计次票取最大 <code>m</code> 就够：少用几次等价于把后续票整体后移，
-              花费相同、覆盖不更远；因此不需要枚举“故意浪费”。
-            </li>
-          </ul>
-
-          <h3>复杂度</h3>
-          <p class="method-note">
-            每个 <code>(r, k)</code> 只需向后扫描至多 <code>c_k ≤ 45</code> 次行程求窗口终点，
-            时间 <code>O(R·K·c_max) = O(n)</code>，空间 <code>O(R)</code>。
-            1 年约 500 次行程，5 年也只需毫秒级。
-          </p>
-
-          <h3>默认假设</h3>
-          <ul class="method-list">
-            <li>只在法定工作日通勤，每天 2 次；周末/节假日休息，调休补班算工作日。</li>
-            <li>计次票首次使用当天起 30 个自然日有效（购买日 + 29 天），可修改。</li>
-            <li>不考虑请假、加班、周末出行、票价调整、换乘优惠、退款/转赠。</li>
-            <li>平均每天 = 总支出 ÷ 区间自然日数；另给每程均价与每工作日均值。</li>
-            <li>区间结束时最后一张票的余票按已付成本计入，并单独展示浪费次数。</li>
-            <li>节假日数据来自 holiday-cn；未公布年份按周一至周五估算并提示。</li>
-          </ul>
+          <a class="btn" href="./method.html">阅读 DP 模型解释 →</a>
         </section>
       </section>
     </main>
